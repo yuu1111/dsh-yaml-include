@@ -119,11 +119,51 @@ try {
 	const dsh = realpathSync(join(temp, "node_modules/@deepseek-ai/dsh"));
 	const hostEntry = join(dsh, "package.json");
 	const require = createRequire(hostEntry);
-	const targets = [
+	const hostTargets = [
 		"dsh-app-boot",
 		"cordis-plugin-include",
 		"dsh-config-editor",
 	].map((name) => realpathSync(require.resolve(`@deepseek-ai/${name}`)));
+	const profileDir = join(temp, "profile");
+	mkdirSync(profileDir);
+	writeFileSync(
+		join(profileDir, "package.json"),
+		'{"name":"dsh-profile-smoke","private":true,"packageManager":"pnpm@12.3.4"}',
+	);
+	writeFileSync(join(profileDir, "pnpm-workspace.yaml"), "packages: []\n");
+	const profilePackages = hostTargets.map((entry) => {
+		const pkg: unknown = JSON.parse(
+			readFileSync(join(dirname(dirname(entry)), "package.json"), "utf8"),
+		);
+		assert.ok(
+			typeof pkg === "object" &&
+				pkg !== null &&
+				"name" in pkg &&
+				"version" in pkg,
+		);
+		assert.equal(typeof pkg.name, "string");
+		assert.equal(typeof pkg.version, "string");
+		return `${String(pkg.name)}@${String(pkg.version)}`;
+	});
+	pnpm(
+		[
+			"add",
+			"--ignore-scripts",
+			"--ignore-workspace",
+			"--store-dir",
+			join(temp, "store"),
+			"--dir",
+			profileDir,
+			...profilePackages,
+		],
+		profileDir,
+	);
+	const profileRequire = createRequire(join(profileDir, "package.json"));
+	const profileTargets = profilePackages.map((spec) =>
+		realpathSync(profileRequire.resolve(spec.slice(0, spec.lastIndexOf("@")))),
+	);
+	assert.ok(profileTargets.every((entry) => !hostTargets.includes(entry)));
+	const targets = [...hostTargets, ...profileTargets];
 	const originals = targets.map(hash);
 	const args = [
 		"exec",
@@ -133,6 +173,8 @@ try {
 		"dsh-yaml-include",
 		"--dsh-dir",
 		dsh,
+		"--profile-dir",
+		profileDir,
 		"--backup-dir",
 		join(temp, "backups"),
 	];
@@ -162,16 +204,17 @@ try {
 	writeFileSync(
 		probe,
 		'import assert from "node:assert/strict"; import {createRequire} from "node:module"; import {pathToFileURL} from "node:url"; const req=createRequire(' +
-			JSON.stringify(hostEntry) +
+			"process.argv[2]" +
 			'); const app=await import(pathToFileURL(req.resolve("@deepseek-ai/dsh-app-boot")).href); assert.deepEqual(app.loadOverlayPatches("test",' +
 			JSON.stringify(join(fixture, "models.patch.yml")) +
 			'),[{id:"llm",config:{providers:{example:{models:[{id:"example"}]}}}}]); console.log("PACKED_NATIVE_PARSE_OK")',
 	);
-	run([probe], temp);
+	for (const consumer of [hostEntry, join(profileDir, "package.json")])
+		run([probe, consumer], temp);
 	pnpm([...args, "--uninstall"], temp);
 	assert.deepEqual(targets.map(hash), originals);
 	console.log(
-		"PACKAGE_SMOKE_OK: clean official DSH, packed CLI, native parse, editor tests, idempotence and byte-exact restoration",
+		"PACKAGE_SMOKE_OK: clean official DSH, independent profile parsers, packed CLI, native parse, editor tests, idempotence and byte-exact restoration",
 	);
 } finally {
 	assert.equal(dirname(temp), resolve(tmpdir()));

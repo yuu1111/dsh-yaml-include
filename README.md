@@ -18,6 +18,19 @@ dsh-yaml-include --dsh-dir /exact/dsh/package
 
 Replace `/exact/dsh/package` with the actual installed `@deepseek-ai/dsh` package directory, not its executable or the adapter directory. Always pass `--dsh-dir`; npm and pnpm installations can live in different locations. For a global installation, `npm root -g` or `pnpm root -g` can help locate the package, but verify that it belongs to the DSH command being used. If pnpm's global bin directory is not on PATH, run `pnpm setup` and reopen the shell. Node module resolution supports nested npm/pnpm dependencies and hoisted local dependencies.
 
+### Profile-local parsers
+
+A profile can install its own copies of the boot parser, Cordis Include or ConfigEditor. Patching the DSH installation alone does not cover those copies. Add `--profile-dir` to patch the parsers resolved by that initialized profile as well:
+
+```sh
+dsh-yaml-include --dsh-dir /exact/dsh/package --profile-dir /exact/dsh-home/profiles/web --dry-run
+dsh-yaml-include --dsh-dir /exact/dsh/package --profile-dir /exact/dsh-home/profiles/web
+```
+
+Pass the profile directory containing `package.json`, not its `node_modules` directory. The DSH directory remains required for compatibility validation. Only the named profile is inspected; other profiles are not scanned. Shared parser files are patched once, and profile-local files have separate backup records. Validation covers both scopes before any writes.
+
+After adding, removing or updating profile plugins, rerun the same command before restarting DSH: package-manager operations can replace patched parsers. Reapplication accepts the exact saved original bytes and recreates missing adapter helpers, but refuses unrelated local changes. Restart DSH after applying; the installer does not reload modules already in memory. Manually patched files without matching backup records are refused; restore their original bytes before using the installer. If dependency resolution moves parsers to different physical paths, the installer refuses the changed target set rather than migrating old backup ownership automatically.
+
 ### Install from source
 
 The public source is [yuu1111/dsh-yaml-include](https://github.com/yuu1111/dsh-yaml-include). With pnpm 12.3.4 and Node.js available:
@@ -85,6 +98,14 @@ Original backups are stored outside the npm package under `~/.dsh-yaml-include/n
 ```sh
 dsh-yaml-include --dsh-dir /exact/dsh/package --uninstall
 ```
+
+If installation included a profile, pass the same profile directory to restore both scopes:
+
+```sh
+dsh-yaml-include --dsh-dir /exact/dsh/package --profile-dir /exact/dsh-home/profiles/web --uninstall
+```
+
+Without `--profile-dir`, only the DSH installation is restored; profile-local files are not touched.
 
 For a source installation, use `node dist/src/install.js` in place of `dsh-yaml-include` in the uninstall command. Remove native tags before uninstalling or updating DSH. A DSH update may replace the adapter; do not activate include-dependent configuration until a supported adapter is reapplied. A changed DSH version needs a compatible adapter release, not a forced installation. Keep backups until restoration is no longer needed.
 

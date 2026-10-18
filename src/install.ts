@@ -41,6 +41,11 @@ interface InstallOptions {
 	dshDir?: string;
 
 	/**
+	 * Adds the parser copies resolved by this profile without replacing host-only ownership evidence.
+	 */
+	profileDir?: string;
+
+	/**
 	 * Restores pre-adapter bytes rather than removing bundles; defaults to false.
 	 */
 	uninstall?: boolean;
@@ -469,6 +474,97 @@ function resolveTargets(root: string) {
 }
 
 /**
+ * Resolves optional consumers without hiding broken package entry points.
+ *
+ * @param base - Manifest or module that anchors Node resolution.
+ * @param name - Unscoped DSH package name.
+ * @returns Canonical entry, or undefined when the package is not installed in this route.
+ * @throws If an installed package has an unusable entry or resolution fails unexpectedly.
+ */
+function optionalEntry(base: string, name: string) {
+	const id = `@deepseek-ai/${name}`;
+	try {
+		return realpathSync(createRequire(base).resolve(id));
+	} catch (error) {
+		if (
+			error instanceof Error &&
+			"code" in error &&
+			error.code === "MODULE_NOT_FOUND" &&
+			error.message.startsWith(`Cannot find module '${id}'`)
+		)
+			return;
+		throw error;
+	}
+}
+
+/**
+ * Refuses profile parser releases not represented by the supported host installation.
+ *
+ * @param entry - Canonical profile parser entry.
+ * @param reference - Corresponding supported host parser entry.
+ * @param name - Expected unscoped package name.
+ * @throws If entry shape, package name or version differs from the supported reference.
+ */
+function validateProfileTarget(entry: string, reference: string, name: string) {
+	const pkg: unknown = JSON.parse(
+		readFileSync(join(dirname(dirname(entry)), "package.json"), "utf8"),
+	);
+	const host: unknown = JSON.parse(
+		readFileSync(join(dirname(dirname(reference)), "package.json"), "utf8"),
+	);
+	if (
+		entry !== join(dirname(entry), "index.js") ||
+		!isRecord(pkg) ||
+		!isRecord(host) ||
+		pkg.name !== `@deepseek-ai/${name}` ||
+		pkg.name !== host.name ||
+		typeof host.version !== "string" ||
+		pkg.version !== host.version
+	)
+		throw new Error(`Unsupported profile parser: ${entry}`);
+}
+
+/**
+ * Follows real consumer resolution routes instead of assuming every parser is hoisted.
+ *
+ * @param root - Profile directory containing its own package manifest.
+ * @param host - Host target identities used for version checks and shared-path deduplication.
+ * @returns Profile-only targets; canonical host paths retain their existing owner.
+ * @throws If no parser resolves, metadata is unsupported, or a consumer is broken.
+ */
+function resolveProfileTargets(
+	root: string,
+	host: ReturnType<typeof resolveTargets>,
+) {
+	JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+	const contexts = new Set([join(root, "package.json")]);
+	const packageByEntry = new Map<string, string>();
+	for (const context of contexts) {
+		for (const name of [...packages, "dsh-plugin-manager"]) {
+			const entry = optionalEntry(context, name);
+			if (!entry) continue;
+			contexts.add(entry);
+			if (!packages.includes(name)) continue;
+			const reference = [...host.packageByEntry].find(
+				([, candidate]) => candidate === name,
+			)?.[0];
+			if (!reference) throw new Error(`Missing host parser: ${name}`);
+			validateProfileTarget(entry, reference, name);
+			packageByEntry.set(entry, name);
+		}
+	}
+	if (packageByEntry.size === 0)
+		throw new Error(`No profile parsers resolved: ${root}`);
+	for (const entry of host.packageByEntry.keys()) packageByEntry.delete(entry);
+	const expected = [...packageByEntry.keys()].flatMap((entry) => [
+		entry,
+		join(dirname(entry), "dsh-yaml-include", "native.js"),
+		join(dirname(entry), "dsh-yaml-include", "reader.js"),
+	]);
+	return { expected, packageByEntry };
+}
+
+/**
  * Prevents reusing ownership evidence from another root, release, or schema.
  *
  * @param previous - Existing manifest, or null when absent.
@@ -538,7 +634,8 @@ function restoreOriginal(
 ) {
 	let original = current;
 	if (saved) {
-		if (current === null || hash(current) !== saved.installedHash)
+		const currentHash = current === null ? null : hash(current);
+		if (![saved.installedHash, saved.originalHash].includes(currentHash))
 			throw new Error(`Installed adapter drift: ${path}`);
 		original =
 			saved.originalHash === null
@@ -596,6 +693,7 @@ function nextContent(
  * @param backupDir - Base directory for root-specific ownership evidence.
  * @param sourceDir - Directory containing both runtime helpers.
  * @param uninstall - Whether the plan restores pre-adapter targets.
+ * @param targets - Canonical parser and helper destinations selected for this ownership scope.
  * @returns Validated ownership, source, and target snapshots with the byte-changing subset.
  * @throws If package, manifest, target, backup, helper, or patch validation fails, or filesystem access fails.
  */
@@ -604,14 +702,14 @@ function planInstallation(
 	backupDir: string,
 	sourceDir: string,
 	uninstall: boolean,
+	targets = resolveTargets(root),
 ): InstallPlan {
-	validateRoot(root);
 	const storage = join(resolve(backupDir), hash(root));
 	const manifestPath = join(storage, "manifest.json");
 	const manifestBytes = read(manifestPath);
 	const previous = readManifest(manifestBytes);
 	validateManifestIdentity(previous, root);
-	const { expected, packageByEntry } = resolveTargets(root);
+	const { expected, packageByEntry } = targets;
 	validateManifestTargets(previous, expected);
 	const helpers = uninstall
 		? null
@@ -735,30 +833,32 @@ function writeContent(path: string, content: Buffer | null) {
  * Publishes ownership only after target verification; uninstall removes evidence, not backup blobs.
  *
  * @param plan - Committed target plan whose ownership evidence is to be published.
+ * @returns Exact published bytes, or null for removal, without adopting subsequent external edits.
  * @throws If manifest removal or atomic writing fails.
  */
 function writeManifest(plan: InstallPlan) {
 	const { uninstall, manifestPath, root, changes } = plan;
-	if (uninstall) unlinkSync(manifestPath);
-	else
-		atomic(
-			manifestPath,
-			`${JSON.stringify(
-				{
-					format: 1,
-					root,
-					version: VERSION,
-					files: changes.map((change) => ({
-						path: change.path,
-						originalHash:
-							change.original === null ? null : hash(change.original),
-						installedHash: change.next === null ? null : hash(change.next),
-					})),
-				},
-				null,
-				2,
-			)}\n`,
-		);
+	const content = uninstall
+		? null
+		: Buffer.from(
+				`${JSON.stringify(
+					{
+						format: 1,
+						root,
+						version: VERSION,
+						files: changes.map((change) => ({
+							path: change.path,
+							originalHash:
+								change.original === null ? null : hash(change.original),
+							installedHash: change.next === null ? null : hash(change.next),
+						})),
+					},
+					null,
+					2,
+				)}\n`,
+			);
+	writeContent(manifestPath, content);
+	return content;
 }
 
 /**
@@ -777,21 +877,33 @@ function rollback(completed: Change[]) {
 /**
  * Rechecks ownership before publication and attempts rollback only for its own completed writes.
  *
- * @param plan - Locked and validated plan to commit.
+ * @param plans - Locked plans whose target and manifest writes share one rollback boundary.
  * @throws If drift checks or writes fail; rollback failures may replace the initiating error.
  */
-function commitPlan(plan: InstallPlan) {
+function commitPlans(plans: InstallPlan[]) {
 	const completed: Change[] = [];
 	try {
-		for (const change of plan.modified) {
-			verifyTargets([change], "current");
-			writeContent(change.path, change.next);
-			completed.push(change);
+		for (const plan of plans) {
+			for (const change of plan.modified) {
+				verifyTargets([change], "current");
+				writeContent(change.path, change.next);
+				completed.push(change);
+			}
 		}
-		verifyManifest(plan);
-		verifyHelpers(plan);
-		verifyTargets(plan.changes, "next");
-		writeManifest(plan);
+		for (const plan of plans) {
+			verifyManifest(plan);
+			verifyHelpers(plan);
+			verifyTargets(plan.changes, "next");
+		}
+		for (const plan of plans) {
+			const next = writeManifest(plan);
+			completed.push({
+				path: plan.manifestPath,
+				current: plan.manifestBytes,
+				original: plan.manifestBytes,
+				next,
+			});
+		}
 	} catch (error) {
 		rollback(completed);
 		throw error;
@@ -818,24 +930,28 @@ function cleanHelperDirectories(changes: Change[]) {
 /**
  * Serializes adapter operations while still checking for writers that ignore the lock.
  *
- * @param plan - Validated plan to execute; callers must skip this for dry runs.
+ * @param plans - Validated plans to execute; callers must skip this for dry runs.
  * @throws If the exclusive lock cannot be acquired, validation or commit fails, or cleanup fails.
  */
-function executePlan(plan: InstallPlan) {
-	mkdirSync(plan.storage, { recursive: true });
-	const lock = join(plan.storage, "operation.lock");
-	writeFileSync(lock, String(process.pid), { flag: "wx" });
+function executePlans(plans: InstallPlan[]) {
+	const locks: string[] = [];
 	try {
-		verifyPlan(plan);
-		saveBackups(plan);
-		verifyPlan(plan);
-		commitPlan(plan);
-	} finally {
-		try {
-			cleanHelperDirectories(plan.changes);
-		} finally {
-			unlinkSync(lock);
+		for (const storage of plans.map((plan) => plan.storage).sort()) {
+			mkdirSync(storage, { recursive: true });
+			const lock = join(storage, "operation.lock");
+			writeFileSync(lock, String(process.pid), { flag: "wx" });
+			locks.push(lock);
 		}
+		for (const plan of plans) verifyPlan(plan);
+		for (const plan of plans) saveBackups(plan);
+		for (const plan of plans) verifyPlan(plan);
+		try {
+			commitPlans(plans);
+		} finally {
+			for (const plan of plans) cleanHelperDirectories(plan.changes);
+		}
+	} finally {
+		for (const lock of locks.reverse()) unlinkSync(lock);
 	}
 }
 
@@ -867,25 +983,36 @@ function resultStatus(
 export function install(options: InstallOptions = {}): InstallResult {
 	const {
 		dshDir,
+		profileDir,
 		uninstall = false,
 		dryRun = false,
 		sourceDir = helperDirectory,
 		backupDir = join(homedir(), ".dsh-yaml-include", "native-backups"),
 	} = options;
 	if (!dshDir) throw new Error("dshDir is required");
-	const plan = planInstallation(
-		resolve(dshDir),
-		backupDir,
-		sourceDir,
-		uninstall,
-	);
-	if (uninstall && plan.previous === null)
-		return { status: "not-installed", changed: [] };
+	const root = resolve(dshDir);
+	validateRoot(root);
+	const host = resolveTargets(root);
+	const plans = [planInstallation(root, backupDir, sourceDir, uninstall, host)];
+	if (profileDir) {
+		const profile = realpathSync(profileDir);
+		const targets = resolveProfileTargets(profile, host);
+		if (
+			targets.expected.length ||
+			existsSync(join(resolve(backupDir), hash(profile), "manifest.json"))
+		)
+			plans.push(
+				planInstallation(profile, backupDir, sourceDir, uninstall, targets),
+			);
+	}
+	const active = plans.filter((plan) => !uninstall || plan.previous !== null);
+	if (active.length === 0) return { status: "not-installed", changed: [] };
+	const modified = active.flatMap((plan) => plan.modified);
 	const result: InstallResult = {
-		status: resultStatus(dryRun, uninstall, plan.modified),
-		changed: plan.modified.map((change) => change.path),
+		status: resultStatus(dryRun, uninstall, modified),
+		changed: modified.map((change) => change.path),
 	};
-	if (!dryRun) executePlan(plan);
+	if (!dryRun) executePlans(active);
 	return result;
 }
 
@@ -899,13 +1026,15 @@ if (
 		for (let i = 0; i < args.length; i++) {
 			if (args[i] === "--dsh-dir" && args[i + 1])
 				options.dshDir = args[++i] ?? "";
+			else if (args[i] === "--profile-dir" && args[i + 1])
+				options.profileDir = args[++i] ?? "";
 			else if (args[i] === "--backup-dir" && args[i + 1])
 				options.backupDir = args[++i] ?? "";
 			else if (args[i] === "--uninstall") options.uninstall = true;
 			else if (args[i] === "--dry-run") options.dryRun = true;
 			else
 				throw new Error(
-					"Usage: node dist/src/install.js --dsh-dir <root> [--backup-dir <path>] [--uninstall] [--dry-run]",
+					"Usage: node dist/src/install.js --dsh-dir <root> [--profile-dir <directory>] [--backup-dir <path>] [--uninstall] [--dry-run]",
 				);
 		}
 		console.log(JSON.stringify(install(options), null, 2));

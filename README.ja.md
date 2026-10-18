@@ -20,6 +20,28 @@ dsh-yaml-include --dsh-dir /exact/dsh/package
 
 npm と pnpm ではインストール先が異なることがあるため、必ず `--dsh-dir` を明示してください. グローバルインストール先を探すには `npm root -g` や `pnpm root -g` を使えますが、実行している DSH に対応するパッケージか確認が必要です. pnpm のグローバル実行ファイルディレクトリが PATH にない場合は、先に `pnpm setup` を実行してシェルを開き直してください. Node のモジュール解決に対応しており、npm/pnpm の入れ子になった依存関係や、ローカルで巻き上げ（hoist）された依存関係も扱えます.
 
+### プロファイル内のパーサーにも適用する
+
+プロファイルが起動用パーサー、Cordis Include、ConfigEditor の別コピーを持つ場合、DSH 本体への適用だけではそのコピーを拡張できません
+初期化済みプロファイルのディレクトリを `--profile-dir` に指定すると、そのプロファイルが解決するパーサーも対象にできます
+
+```sh
+dsh-yaml-include --dsh-dir /exact/dsh/package --profile-dir /exact/dsh-home/profiles/web --dry-run
+dsh-yaml-include --dsh-dir /exact/dsh/package --profile-dir /exact/dsh-home/profiles/web
+```
+
+指定するのは `package.json` があるプロファイルのディレクトリで、`node_modules` ではありません
+互換性を確認するため、`--dsh-dir` も必要です
+他のプロファイルは探索せず、共有するパーサーは一度だけ処理し、プロファイル内の別コピーには独立したバックアップ記録を作ります
+書き込み前に、DSH 本体とプロファイルの両方を検証します
+
+プラグインの追加・削除・更新でパーサーが置き換わることがあるため、操作後は DSH を再起動する前に同じコマンドを実行してください
+再適用では、保存済みの元ファイルと完全に一致する場合の差し戻しと、アダプターの補助ファイルの再作成だけを許可し、無関係なローカル変更は上書きしません
+適用後は DSH を再起動してください
+インストーラーは読み込み済みモジュールを再読み込みしません
+対応するバックアップ記録のない手動パッチは引き継がないため、インストーラーを使う前に元のファイルへ戻してください
+依存関係の解決先が変わってパーサーの実体パスが移動した場合も、古いバックアップの管理対象を自動移行せず、処理を中止します
+
 ### ソースからインストールする
 
 ソースは [yuu1111/dsh-yaml-include](https://github.com/yuu1111/dsh-yaml-include) で公開しています. pnpm 12.3.4 と Node.js を用意して、次のコマンドを実行してください.
@@ -89,6 +111,14 @@ local: !include local.yml
 ```sh
 dsh-yaml-include --dsh-dir /exact/dsh/package --uninstall
 ```
+
+プロファイルにも適用した場合は、同じディレクトリを指定して両方を復元します
+
+```sh
+dsh-yaml-include --dsh-dir /exact/dsh/package --profile-dir /exact/dsh-home/profiles/web --uninstall
+```
+
+`--profile-dir` を省略すると DSH 本体だけを復元し、プロファイル内の別コピーは変更しません
 
 ソースからインストールした場合は、復元コマンドの `dsh-yaml-include` を `node dist/src/install.js` に置き換えてください. アンインストールや DSH の更新前に、設定から `!include` タグを取り除いてください. DSH の更新でアダプターが置き換えられることがあります. 対応するアダプターを再適用するまでは、include に依存する設定を有効にしないでください. DSH のバージョンが変わった場合は、強制インストールではなく、そのバージョンに対応したアダプターのリリースが必要です. 復元が不要になるまではバックアップを残してください.
 
