@@ -459,7 +459,7 @@ function resolveTargets(root: string) {
 	const packageByEntry = new Map<string, string>();
 	const require = createRequire(join(root, "package.json"));
 	for (const name of packages) {
-		const entry = realpathSync(require.resolve(`@deepseek-ai/${name}`));
+		const entry = realpathSync.native(require.resolve(`@deepseek-ai/${name}`));
 		const lib = dirname(entry);
 		if (entry !== join(lib, "index.js"))
 			throw new Error(`Unexpected adapter module entry: ${entry}`);
@@ -484,7 +484,7 @@ function resolveTargets(root: string) {
 function optionalEntry(base: string, name: string) {
 	const id = `@deepseek-ai/${name}`;
 	try {
-		return realpathSync(createRequire(base).resolve(id));
+		return realpathSync.native(createRequire(base).resolve(id));
 	} catch (error) {
 		if (
 			error instanceof Error &&
@@ -995,7 +995,7 @@ export function install(options: InstallOptions = {}): InstallResult {
 	const host = resolveTargets(root);
 	const plans = [planInstallation(root, backupDir, sourceDir, uninstall, host)];
 	if (profileDir) {
-		const profile = realpathSync(profileDir);
+		const profile = realpathSync.native(profileDir);
 		const targets = resolveProfileTargets(profile, host);
 		if (
 			targets.expected.length ||
@@ -1018,7 +1018,7 @@ export function install(options: InstallOptions = {}): InstallResult {
 
 if (
 	process.argv[1] &&
-	import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
+	import.meta.url === pathToFileURL(realpathSync.native(process.argv[1])).href
 ) {
 	try {
 		const args = process.argv.slice(2);

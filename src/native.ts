@@ -37,7 +37,7 @@ export function parseYamlWithIncludes(
 ): unknown {
 	if (!/(^|[\s[,])!include(?:\s|$)/m.test(content))
 		return yaml.load(content, schema ? { schema } : {});
-	const parent = realpathSync(dirname(resolve(filename)));
+	const parent = realpathSync.native(dirname(resolve(filename)));
 	let root = parent;
 	while (!existsSync(join(root, "package.json")) && dirname(root) !== root)
 		root = dirname(root);

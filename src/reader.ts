@@ -162,7 +162,7 @@ export class YamlIncludeReader {
 			maxNodes = 100000,
 		} = options;
 		try {
-			this.directory = realpathSync(directory);
+			this.directory = realpathSync.native(directory);
 		} catch (error) {
 			throw sanitizedFailure(
 				"FILE_UNAVAILABLE",
@@ -348,7 +348,7 @@ export class YamlIncludeReader {
 	 */
 	private canonicalPath(candidate: string, state: LoadState): string {
 		try {
-			return realpathSync(candidate);
+			return realpathSync.native(candidate);
 		} catch (error) {
 			if (state.stack.length === 0 && state.sourceText !== undefined)
 				return candidate;

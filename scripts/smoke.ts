@@ -116,14 +116,14 @@ try {
 		],
 		temp,
 	);
-	const dsh = realpathSync(join(temp, "node_modules/@deepseek-ai/dsh"));
+	const dsh = realpathSync.native(join(temp, "node_modules/@deepseek-ai/dsh"));
 	const hostEntry = join(dsh, "package.json");
 	const require = createRequire(hostEntry);
 	const hostTargets = [
 		"dsh-app-boot",
 		"cordis-plugin-include",
 		"dsh-config-editor",
-	].map((name) => realpathSync(require.resolve(`@deepseek-ai/${name}`)));
+	].map((name) => realpathSync.native(require.resolve(`@deepseek-ai/${name}`)));
 	const profileDir = join(temp, "profile");
 	mkdirSync(profileDir);
 	writeFileSync(
@@ -160,7 +160,9 @@ try {
 	);
 	const profileRequire = createRequire(join(profileDir, "package.json"));
 	const profileTargets = profilePackages.map((spec) =>
-		realpathSync(profileRequire.resolve(spec.slice(0, spec.lastIndexOf("@")))),
+		realpathSync.native(
+			profileRequire.resolve(spec.slice(0, spec.lastIndexOf("@"))),
+		),
 	);
 	assert.ok(profileTargets.every((entry) => !hostTargets.includes(entry)));
 	const targets = [...hostTargets, ...profileTargets];

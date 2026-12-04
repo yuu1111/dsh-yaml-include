@@ -62,10 +62,14 @@ function fixture(
 		hoisted?: boolean;
 	} = {},
 ) {
-	const temp = resolve(mkdtempSync(join(tmpdir(), "dsh-include-install-")));
-	assert.ok(temp.startsWith(resolve(tmpdir())));
+	// The installer reports canonical long paths, so expectations built from an 8.3 TEMP spelling would never match
+	const temp = fs.realpathSync.native(
+		mkdtempSync(join(tmpdir(), "dsh-include-install-")),
+	);
+	const root = fs.realpathSync.native(tmpdir());
+	assert.ok(temp.startsWith(root));
 	t.after(() => {
-		assert.ok(temp.startsWith(resolve(tmpdir())));
+		assert.ok(temp.startsWith(root));
 		rmSync(temp, { recursive: true, force: true });
 		assert.equal(existsSync(temp), false);
 	});
