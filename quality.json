@@ -2,9 +2,7 @@
 	"$schema": "./node_modules/@yuu1111/quality-check/schema.json",
 	"failOnWarnings": true,
 	"baseline": false,
-	"biome": {
-		"enabled": true
-	},
+	"biome": true,
 	"typecheck": {
 		"enabled": true,
 		"projects": [
@@ -12,11 +10,8 @@
 			"tsconfig.build.json"
 		]
 	},
-	"knip": {
-		"enabled": true
-	},
-	"code-style-check": {
-		"enabled": true,
+	"knip": true,
+	"code": {
 		"includes": [
 			"**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
 			"!node_modules/**",
@@ -27,8 +22,7 @@
 			"preset": "all"
 		}
 	},
-	"comment-check": {
-		"enabled": true,
+	"comment": {
 		"includes": [
 			"**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
 			"!node_modules/**",
@@ -39,8 +33,7 @@
 			"preset": "all"
 		}
 	},
-	"document-style-check": {
-		"enabled": true,
+	"markdown": {
 		"includes": [
 			"**/*.md",
 			"!node_modules/**",
@@ -51,8 +44,7 @@
 			"preset": "all"
 		}
 	},
-	"tsdoc-check": {
-		"enabled": true,
+	"tsdoc": {
 		"includes": [
 			"**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}",
 			"!node_modules/**",
@@ -60,9 +52,47 @@
 			"!.git/**"
 		],
 		"rules": {
-			"preset": "all"
-		},
-		"styleScope": "documented",
-		"docScope": "all"
+			"preset": "all",
+			"deprecated-without-guidance": {
+				"options": {
+					"scope": "documented"
+				}
+			},
+			"missing-doc": {
+				"options": {
+					"scope": "all"
+				}
+			},
+			"missing-returns": {
+				"options": {
+					"scope": "documented"
+				}
+			},
+			"param-order": {
+				"options": {
+					"scope": "documented"
+				}
+			},
+			"param-untagged": {
+				"options": {
+					"scope": "documented"
+				}
+			},
+			"type-param-untagged": {
+				"options": {
+					"scope": "documented"
+				}
+			},
+			"blank-line-before-tags": {
+				"options": {
+					"scope": "documented"
+				}
+			},
+			"single-line-doc": {
+				"options": {
+					"scope": "documented"
+				}
+			}
+		}
 	}
 }

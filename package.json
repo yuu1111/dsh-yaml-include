@@ -57,7 +57,7 @@
 		"@types/node": "^26.6.5",
 		"@yuu1111/biome-config": "^2.2.2",
 		"@yuu1111/knip-config": "^2.1.0",
-		"@yuu1111/quality-check": "^5.3.1",
+		"@yuu1111/quality-check": "^8.0.0",
 		"@yuu1111/tsconfig": "^1.0.8",
 		"knip": "^6.41.0",
 		"typescript": "^7.0.2",
