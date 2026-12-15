@@ -1,4 +1,5 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import {
 	dirname,
 	extname,
@@ -7,7 +8,27 @@ import {
 	resolve,
 	sep,
 } from "node:path";
-import yaml from "js-yaml";
+import { fileURLToPath } from "node:url";
+import type yaml from "js-yaml";
+
+/**
+ * A static import would require js-yaml in hosts that only ship yaml.
+ *
+ * @returns Legacy parser for pre-0.3 hosts.
+ */
+export function legacyYaml(): typeof yaml {
+	return createRequire(import.meta.url)(
+		fileURLToPath(import.meta.resolve("js-yaml")),
+	).default;
+}
+
+/**
+ * A schema alone cannot represent the host's YAML 1.2 parser.
+ */
+export type EntryParser = (
+	text: string,
+	include: (child: string) => unknown,
+) => unknown;
 
 /**
  * Stable failure categories that avoid requiring callers to inspect redacted details.
@@ -72,7 +93,7 @@ interface LoadState {
 	/**
 	 * Base schema shared by every include; undefined selects JSON_SCHEMA.
 	 */
-	schema?: yaml.Schema;
+	schema?: yaml.Schema | EntryParser;
 }
 
 /**
@@ -202,7 +223,7 @@ export class YamlIncludeReader {
 	readText(
 		content: string,
 		filename: string,
-		schema: yaml.Schema = yaml.JSON_SCHEMA,
+		schema: yaml.Schema | EntryParser = legacyYaml().JSON_SCHEMA,
 	): unknown {
 		return this.validate(
 			this.load(filename, this.directory, {
@@ -278,6 +299,11 @@ export class YamlIncludeReader {
 			throw new YamlIncludeError("LIMIT", "YAML include byte limit exceeded");
 		state.stack.push(path);
 		try {
+			if (typeof state.schema === "function")
+				return state.schema(text, (child) =>
+					this.load(child, dirname(path), state),
+				);
+			const yaml = legacyYaml();
 			const include = new yaml.Type("!include", {
 				kind: "scalar",
 				construct: (child: unknown) => this.load(child, dirname(path), state),

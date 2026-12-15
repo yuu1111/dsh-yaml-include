@@ -1,7 +1,8 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import yaml from "js-yaml";
-import { YamlIncludeReader } from "./reader.js";
+import type yaml from "js-yaml";
+import type { EntryParser } from "./reader.js";
+import { legacyYaml, YamlIncludeReader } from "./reader.js";
 
 /**
  * Keeps editor integration structural so copied runtime helpers do not import YAML nodes.
@@ -33,10 +34,14 @@ interface IncludeDocument {
 export function parseYamlWithIncludes(
 	content: string,
 	filename: string,
-	schema?: yaml.Schema,
+	schema?: yaml.Schema | EntryParser,
 ): unknown {
 	if (!/(^|[\s[,])!include(?:\s|$)/m.test(content))
-		return yaml.load(content, schema ? { schema } : {});
+		return typeof schema === "function"
+			? schema(content, () => {
+					throw new Error("Unexpected include");
+				})
+			: legacyYaml().load(content, schema ? { schema } : {});
 	const parent = realpathSync.native(dirname(resolve(filename)));
 	let root = parent;
 	while (!existsSync(join(root, "package.json")) && dirname(root) !== root)
@@ -63,8 +68,9 @@ export function parseYamlWithIncludes(
  */
 export function containsYamlInclude(
 	content: string,
-	schema: yaml.Schema = yaml.JSON_SCHEMA,
+	schema: yaml.Schema = legacyYaml().JSON_SCHEMA,
 ): boolean {
+	const yaml = legacyYaml();
 	let found = false;
 	const tag = new yaml.Type("!include", {
 		kind: "scalar",

@@ -17,9 +17,27 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
- * The sole supported DSH version; other versions are refused rather than patched speculatively.
+ * The original supported DSH version, also used by the legacy patch fixtures.
  */
 export const VERSION = "0.2.1-rc.2";
+
+/**
+ * The release that persists Include changes through a journal
+ */
+const JOURNALED_INCLUDE_VERSION = "0.2.2-rc.1";
+
+/**
+ * A floating release could silently change the parser sites exercised by smoke tests.
+ */
+export const CURRENT_VERSION = "0.3.0-rc.2";
+
+/**
+ * DSH releases with audited patch sites
+ */
+type SupportedVersion =
+	| typeof VERSION
+	| typeof JOURNALED_INCLUDE_VERSION
+	| typeof CURRENT_VERSION;
 
 /**
  * Identifies adapter-owned bundles; a marker alone is not proof of a managed installation.
@@ -260,17 +278,28 @@ function replaceOnce(text: string, before: string, after: string) {
  * Keeps package-specific edits restricted to audited include-sensitive sites.
  *
  * @param packageName - Unscoped name of a supported DSH package.
+ * @param version - DSH runtime release used to select the audited parser contract
  * @returns Original and replacement text pairs for the package.
  * @throws If the package has no audited patch sites.
  */
-function patchSites(packageName: string): [string, string][] {
+function patchSites(
+	packageName: string,
+	version: SupportedVersion,
+): [string, string][] {
+	const includeRead: [string, string] =
+		version === VERSION
+			? [
+					"yaml.load(content, { schema: entryListSchema })",
+					"parseYamlWithIncludes(content, this.filename, entryListSchema)",
+				]
+			: [
+					"yaml.load(content, { schema }) : JSON.parse(content)",
+					"parseYamlWithIncludes(content, this.filename, schema) : JSON.parse(content)",
+				];
 	switch (packageName) {
 		case "dsh-app-boot":
 			return [
-				[
-					"yaml.load(content, { schema: entryListSchema })",
-					"parseYamlWithIncludes(content, this.filename, entryListSchema)",
-				],
+				includeRead,
 				[
 					'load(readFileSync(filename, "utf8"), { schema: entryListSchema })',
 					'parseYamlWithIncludes(readFileSync(filename, "utf8"), filename, entryListSchema)',
@@ -281,12 +310,7 @@ function patchSites(packageName: string): [string, string][] {
 				],
 			];
 		case "cordis-plugin-include":
-			return [
-				[
-					"yaml.load(content, { schema: entryListSchema })",
-					"parseYamlWithIncludes(content, this.filename, entryListSchema)",
-				],
-			];
+			return [includeRead];
 		case "dsh-config-editor":
 			return [
 				[
@@ -308,16 +332,117 @@ function patchSites(packageName: string): [string, string][] {
 }
 
 /**
+ * The legacy schema cannot preserve YAML 1.2 nodes and expression tags.
+ *
+ * @param content - Original bundle.
+ * @param name - Parser package.
+ * @returns Patched bundle.
+ * @throws If the expected parser sites are absent or ambiguous.
+ */
+function patchDocumentBundle(content: string, name: string) {
+	const sites: [string, string][] = [];
+	if (name === "dsh-config-editor") {
+		sites.push(
+			[
+				"parseDocument(before, { customTags: [{",
+				'parseDocument(before, { customTags: [{tag:"!include",resolve:value=>value},{',
+			],
+			[
+				"rewrite(document, document.contents);",
+				"for (const id of expected.keys()) assertEditableIncludeRows(document,id); rewrite(document, document.contents, path);",
+			],
+			[
+				"(document, items) => {\n\t\t\t\tconst rows = parseEntryYaml(String(document));",
+				"(document, items, path) => {\n\t\t\t\tconst rows = parseYamlWithIncludes(String(document),path,parseEntryYaml);",
+			],
+			[
+				"const edited = parseEntryYaml(text);",
+				"const edited = parseYamlWithIncludes(text,path,parseEntryYaml);",
+			],
+		);
+	} else {
+		if (name !== "dsh-app-boot" && name !== "cordis-plugin-include")
+			throw new Error("Unknown adapter package");
+		const options = name === "dsh-app-boot" ? "yamlOptions$1" : "yamlOptions";
+		sites.push(
+			[
+				"function parseEntryYaml(content) {",
+				"function parseEntryYaml(content, include) {",
+			],
+			[
+				`...${options},\n\t\tlineCounter: lines`,
+				"..." +
+					options +
+					", customTags: include ? [..." +
+					options +
+					'.customTags,{tag:"!include",resolve:include}] : ' +
+					options +
+					".customTags,\n\t\tlineCounter: lines",
+			],
+			[
+				`...${options},\n\t\t\tprettyErrors: false`,
+				"..." +
+					options +
+					",customTags:[..." +
+					options +
+					'.customTags,{tag:"!include",resolve:value=>value}],\n\t\t\tprettyErrors: false',
+			],
+			[
+				"data = document.toJS();",
+				"data = hasIncludeNode(document.contents,document) ? parseYamlWithIncludes(content,this.filename,parseEntryYaml) : document.toJS();",
+			],
+			[
+				"async _writeText(text, expected) {",
+				'async _writeText(text, expected) { if(this.type === "application/yaml" && expected !== undefined){const {document}=parseSyntax(expected); if(hasIncludeNode(document.contents,document)) throw new Error("Cannot overwrite YAML containing !include");}',
+			],
+		);
+		if (name === "dsh-app-boot")
+			sites.push(
+				[
+					'parseEntryYaml(readFileSync(filename, "utf8"))',
+					'parseYamlWithIncludes(readFileSync(filename,"utf8"),filename,parseEntryYaml)',
+				],
+				[
+					"JSON.parse(content) : parseEntryYaml(content);",
+					"JSON.parse(content) : parseYamlWithIncludes(content,filename,parseEntryYaml);",
+				],
+				[
+					"function parsePatchList(binName, file, content, label) {\n\tlet parsed;\n\ttry {\n\t\tparsed = parseEntryYaml(content);",
+					"function parsePatchList(binName, file, content, label) {\n\tlet parsed;\n\ttry {\n\t\tparsed = parseYamlWithIncludes(content,file,parseEntryYaml);",
+				],
+				[
+					"parsed = parseEntryYaml(content);",
+					"parsed = parseYamlWithIncludes(content,absoluteConfigPath,parseEntryYaml);",
+				],
+			);
+	}
+	for (const [before, after] of sites)
+		content = replaceOnce(content, before, after);
+	return (
+		MARKER +
+		'\nimport {parseYamlWithIncludes,hasIncludeNode,assertEditableIncludeRows} from "./dsh-yaml-include/native.js";\n' +
+		content
+	);
+}
+
+/**
  * Patches an unmarked supported bundle; unknown or ambiguous patch sites are refused.
  *
  * @param content - Original UTF-8 bundle text.
  * @param packageName - Supported DSH package name without its scope.
+ * @param version - DSH runtime release used to select the audited parser contract
  * @returns Bundle text with the adapter import and include-safe YAML entry points.
  * @throws If the package is unsupported, a marker already exists, or a patch site is missing or duplicated.
  */
-export function patchBundle(content: string, packageName: string) {
+export function patchBundle(
+	content: string,
+	packageName: string,
+	version: SupportedVersion = VERSION,
+) {
 	if (content.includes(MARKER)) throw new Error("Unmanaged adapter marker");
-	const sites = patchSites(packageName);
+	if (version === CURRENT_VERSION)
+		return patchDocumentBundle(content, packageName);
+	const sites = patchSites(packageName, version);
 	if (packageName === "dsh-app-boot") {
 		content = replaceOnce(
 			content,
@@ -332,7 +457,16 @@ export function patchBundle(content: string, packageName: string) {
 	}
 	for (const [before, after] of sites)
 		content = replaceOnce(content, before, after);
-	if (packageName !== "dsh-config-editor")
+	if (
+		packageName !== "dsh-config-editor" &&
+		version === JOURNALED_INCLUDE_VERSION
+	)
+		content = replaceOnce(
+			content,
+			"async _writeText(text, expected) {",
+			'async _writeText(text, expected) {\n\t\tif (this.type === "application/yaml" && expected !== undefined && containsYamlInclude(expected, schema)) throw new Error("Cannot overwrite YAML containing !include");',
+		);
+	if (packageName !== "dsh-config-editor" && version === VERSION)
 		content = replaceOnce(
 			content,
 			"async _writeFile(config) {",
@@ -378,6 +512,11 @@ type Helpers = Record<"native.js" | "reader.js", Buffer>;
  * Captures validated snapshots for later drift checks; it is not a filesystem lock.
  */
 interface InstallPlan {
+	/**
+	 * Runtime version stored with the backup manifest
+	 */
+	version: SupportedVersion;
+
 	/**
 	 * Resolved installation root used to bind backups to the intended DSH instance.
 	 */
@@ -442,9 +581,14 @@ function validateRoot(root: string) {
 	if (
 		!isRecord(pkg) ||
 		pkg.name !== "@deepseek-ai/dsh" ||
-		pkg.version !== VERSION
+		(pkg.version !== VERSION &&
+			pkg.version !== JOURNALED_INCLUDE_VERSION &&
+			pkg.version !== CURRENT_VERSION)
 	)
-		throw new Error(`Adapter requires @deepseek-ai/dsh@${VERSION}`);
+		throw new Error(
+			`Adapter requires @deepseek-ai/dsh@${VERSION}, @deepseek-ai/dsh@${JOURNALED_INCLUDE_VERSION} or @deepseek-ai/dsh@${CURRENT_VERSION}`,
+		);
+	return pkg.version;
 }
 
 /**
@@ -569,16 +713,18 @@ function resolveProfileTargets(
  *
  * @param previous - Existing manifest, or null when absent.
  * @param root - Resolved root that must match existing ownership evidence.
+ * @param version - DSH runtime release used to select the audited parser contract
  * @throws If an existing manifest identifies another root, version, or format.
  */
 function validateManifestIdentity(
 	previous: BackupManifest | null,
 	root: string,
+	version: SupportedVersion,
 ) {
 	if (
 		previous &&
 		(previous.root !== root ||
-			previous.version !== VERSION ||
+			previous.version !== version ||
 			previous.format !== 1)
 	)
 		throw new Error("Invalid adapter backup manifest");
@@ -661,6 +807,7 @@ function restoreOriginal(
  * @param uninstall - Whether to restore originals instead of installing.
  * @param packageByEntry - Audited package names indexed by bundle destination.
  * @param helpers - Helper snapshots; null is permitted only when not needed.
+ * @param version - DSH runtime release used to select the audited parser contract
  * @returns Desired target bytes, or null when restoration removes a previously absent target.
  * @throws If a required target or helper is missing, or bundle patch validation fails.
  */
@@ -670,6 +817,7 @@ function nextContent(
 	uninstall: boolean,
 	packageByEntry: Map<string, string>,
 	helpers: Helpers | null,
+	version: SupportedVersion,
 ) {
 	let next = original;
 	if (!uninstall) {
@@ -677,7 +825,7 @@ function nextContent(
 			const name = packageByEntry.get(path);
 			if (original === null || name === undefined)
 				throw new Error(`Missing adapter target: ${path}`);
-			next = Buffer.from(patchBundle(original.toString(), name));
+			next = Buffer.from(patchBundle(original.toString(), name, version));
 		} else {
 			if (!helpers) throw new Error("Missing adapter helpers");
 			next = helpers[path.endsWith("native.js") ? "native.js" : "reader.js"];
@@ -693,6 +841,7 @@ function nextContent(
  * @param backupDir - Base directory for root-specific ownership evidence.
  * @param sourceDir - Directory containing both runtime helpers.
  * @param uninstall - Whether the plan restores pre-adapter targets.
+ * @param version - DSH runtime release used to select the audited parser contract
  * @param targets - Canonical parser and helper destinations selected for this ownership scope.
  * @returns Validated ownership, source, and target snapshots with the byte-changing subset.
  * @throws If package, manifest, target, backup, helper, or patch validation fails, or filesystem access fails.
@@ -702,13 +851,14 @@ function planInstallation(
 	backupDir: string,
 	sourceDir: string,
 	uninstall: boolean,
+	version: SupportedVersion,
 	targets = resolveTargets(root),
 ): InstallPlan {
 	const storage = join(resolve(backupDir), hash(root));
 	const manifestPath = join(storage, "manifest.json");
 	const manifestBytes = read(manifestPath);
 	const previous = readManifest(manifestBytes);
-	validateManifestIdentity(previous, root);
+	validateManifestIdentity(previous, root, version);
 	const { expected, packageByEntry } = targets;
 	validateManifestTargets(previous, expected);
 	const helpers = uninstall
@@ -727,6 +877,7 @@ function planInstallation(
 			uninstall,
 			packageByEntry,
 			helpers,
+			version,
 		);
 		return { path, current, original, next };
 	});
@@ -735,6 +886,7 @@ function planInstallation(
 	);
 	return {
 		root,
+		version,
 		storage,
 		manifestPath,
 		manifestBytes,
@@ -837,7 +989,7 @@ function writeContent(path: string, content: Buffer | null) {
  * @throws If manifest removal or atomic writing fails.
  */
 function writeManifest(plan: InstallPlan) {
-	const { uninstall, manifestPath, root, changes } = plan;
+	const { uninstall, manifestPath, root, version, changes } = plan;
 	const content = uninstall
 		? null
 		: Buffer.from(
@@ -845,7 +997,7 @@ function writeManifest(plan: InstallPlan) {
 					{
 						format: 1,
 						root,
-						version: VERSION,
+						version,
 						files: changes.map((change) => ({
 							path: change.path,
 							originalHash:
@@ -991,9 +1143,11 @@ export function install(options: InstallOptions = {}): InstallResult {
 	} = options;
 	if (!dshDir) throw new Error("dshDir is required");
 	const root = resolve(dshDir);
-	validateRoot(root);
+	const version = validateRoot(root);
 	const host = resolveTargets(root);
-	const plans = [planInstallation(root, backupDir, sourceDir, uninstall, host)];
+	const plans = [
+		planInstallation(root, backupDir, sourceDir, uninstall, version, host),
+	];
 	if (profileDir) {
 		const profile = realpathSync.native(profileDir);
 		const targets = resolveProfileTargets(profile, host);
@@ -1002,7 +1156,14 @@ export function install(options: InstallOptions = {}): InstallResult {
 			existsSync(join(resolve(backupDir), hash(profile), "manifest.json"))
 		)
 			plans.push(
-				planInstallation(profile, backupDir, sourceDir, uninstall, targets),
+				planInstallation(
+					profile,
+					backupDir,
+					sourceDir,
+					uninstall,
+					version,
+					targets,
+				),
 			);
 	}
 	const active = plans.filter((plan) => !uninstall || plan.previous !== null);

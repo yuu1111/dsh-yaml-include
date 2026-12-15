@@ -13,7 +13,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { VERSION } from "../src/install.js";
+import { CURRENT_VERSION } from "../src/install.js";
 
 /**
  * Anchors packing to the repository rather than the disposable consumer project.
@@ -111,7 +111,7 @@ try {
 			"--ignore-workspace",
 			"--store-dir",
 			join(temp, "store"),
-			`@deepseek-ai/dsh@${VERSION}`,
+			`@deepseek-ai/dsh@${CURRENT_VERSION}`,
 			join(temp, `dsh-yaml-include-${version}.tgz`),
 		],
 		temp,

@@ -377,6 +377,7 @@ async function fixture(t: TestContext, profileText = "[]\n") {
 		patchPath,
 		installAnchor,
 		overlays: [],
+		overlayPaths: [],
 	});
 	await boot.mountRootInclude(
 		ctx,
